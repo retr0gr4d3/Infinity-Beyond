@@ -132,16 +132,9 @@ namespace BeyondAgent.Util
                     new Thread(WriteLoop) { IsBackground = true, Name = "LauncherServerWriteThread" }.Start(conn);
                     new Thread(ReadLoop) { IsBackground = true, Name = "LauncherServerReadThread" }.Start(conn);
 
-                    // Initial sync — enqueued, flushed by the write thread.
-                    try
-                    {
-                        BeyondAgentClass.activeInstance?.SendStatusUpdate();
-                        BeyondAgentClass.activeInstance?.SendCatalogs();
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.LogWarning($"[LauncherServer] Initial sync failed: {ex.Message}");
-                    }
+                    // Catalogs and Unity state belong to the game thread. In
+                    // particular, a first connection can arrive during Init().
+                    _incomingQueue.Enqueue("{\"Type\":\"RequestInitialSync\"}");
                 }
                 catch (Exception ex)
                 {

@@ -5920,6 +5920,11 @@ namespace BeyondAgent
                             BeyondLog.Error($"Clear drop filter error: {ex.Message}");
                         }
                     }
+                    else if (type == "RequestInitialSync")
+                    {
+                        SendStatusUpdate();
+                        SendCatalogs();
+                    }
                     else if (type == "RequestStatus")
                     {
                         SendStatusUpdate();

@@ -3,8 +3,8 @@ namespace BeyondAgent.Util
     /// <summary>
     /// Loads + plays an arbitrary soundtrack by ID. Mirrors what
     /// Area.loadBGM does for the current map, but driven on demand:
-    ///   1. If Music already has the track cached, just play it.
-    ///   2. Otherwise Music.Load spins up a SoundtrackLoader → fetches
+    ///   1. If Soundtracks already has the track cached, just play it.
+    ///   2. Otherwise Soundtracks.Load spins up a SoundtrackLoader → fetches
     ///      data/getsoundtracks?ids=&lt;id&gt; → downloads the bundle →
     ///      registers the track → we play it.
     /// </summary>
@@ -17,15 +17,15 @@ namespace BeyondAgent.Util
                 BeyondLog.Warning($"[Jukebox] invalid id {id}");
                 return;
             }
-            Music music = Music.Instance;
+            Soundtracks music = Soundtracks.Instance;
             if (music == null)
             {
-                BeyondLog.Warning("[Jukebox] no Music instance (no map loaded?)");
+                BeyondLog.Warning("[Jukebox] no Soundtracks instance (no map loaded?)");
                 return;
             }
 
             // Fast path — already loaded this track at some point.
-            if (music.Tracks.TryGetValue(id, out Music.Track cached) && cached != null && cached.IsReady)
+            if (music.Tracks.TryGetValue(id, out Soundtracks.Track cached) && cached != null && cached.IsReady)
             {
                 music.PlayTrack(id, withDelay: false);
                 BeyondLog.Msg($"[Jukebox] playing cached track {id} ({music.GetTrackName(id)})");
@@ -39,7 +39,7 @@ namespace BeyondAgent.Util
                     {
                         try
                         {
-                            Music.Instance?.PlayTrack(id, withDelay: false);
+                            Soundtracks.Instance?.PlayTrack(id, withDelay: false);
                             BeyondLog.Msg($"[Jukebox] loaded + playing track {id} ({track?.name})");
                         }
                         catch (System.Exception ex)
@@ -58,7 +58,7 @@ namespace BeyondAgent.Util
 
         public static void Stop()
         {
-            try { Music.Stop(); }
+            try { Soundtracks.Stop(SoundChannel.Music); }
             catch (System.Exception ex) { BeyondLog.Error($"[Jukebox] stop: {ex.Message}"); }
         }
 

@@ -340,7 +340,9 @@
 
         <Grid Grid.Row="2">
             <!-- Configurator Panel -->
-            <views:ConfiguratorView IsVisible="{Binding IsConfiguratorSelected}" DataContext="{Binding Configurator}"/>
+            <Grid IsVisible="{Binding IsConfiguratorSelected}">
+                <views:ConfiguratorView DataContext="{Binding Configurator}"/>
+            </Grid>
             
             <!-- All sessions live simultaneously; only the selected one is visible
                  so every embedded game keeps running. -->
