@@ -43,6 +43,19 @@ namespace BeyondAgent.Util
         private static float _originalFov;
         private static float _lastSetSize = float.NaN;
         private static float _loggedMult = float.NaN;
+        private static float _appliedMult = float.NaN;
+
+        // The CameraFollow driving the main camera, cached: finding it is a
+        // whole-scene FindObjectsOfType, and Apply runs every frame while the
+        // zoom is off default.
+        private static CameraFollow _follow;
+        private static Camera _followCam;     // the camera the last scan was for
+        private static bool _followMissed;    // that scan found no follow
+        private static float _nextFollowScan;
+
+        // A follow can show up after its camera does (area changes), so a miss
+        // is retried — just not every frame.
+        private const float FollowRescanSeconds = 0.25f;
 
         static CameraZoom()
         {
@@ -84,10 +97,16 @@ namespace BeyondAgent.Util
                     return;
                 }
 
+                Multiplier = Mathf.Clamp(Multiplier, Min, Max);
+
                 // Find the CameraFollow that drives the main camera so we can
                 // keep its confiner half-extents in sync. Null is fine — we
                 // still zoom Camera.main, just without the clamp update.
-                CameraFollow follow = ResolveFollow(cam);
+                // A changed multiplier doesn't wait out the retry delay:
+                // setting it back to Default is the last Apply before OnUpdate
+                // stops calling us, and that call has to restore the extents.
+                CameraFollow follow = ResolveFollow(cam, scanNow: Multiplier != _appliedMult);
+                _appliedMult = Multiplier;
 
                 if (cam != _trackedCam)
                 {
@@ -97,7 +116,6 @@ namespace BeyondAgent.Util
                     _lastSetSize = float.NaN;
                 }
 
-                Multiplier = Mathf.Clamp(Multiplier, Min, Max);
                 if (cam.orthographic)
                 {
                     // Re-capture the base size whenever the game changed it out
@@ -138,12 +156,36 @@ namespace BeyondAgent.Util
         // Pick the CameraFollow whose private cam is the main camera. Returns
         // null when none matches (e.g. CameraFollow lives on a different cam,
         // or fields didn't resolve) — Apply then zooms Camera.main alone.
-        private static CameraFollow ResolveFollow(Camera main)
+        // The result is cached; scanNow skips the retry delay after a miss.
+        private static CameraFollow ResolveFollow(Camera main, bool scanNow)
         {
             if (!_fieldsResolved)
             {
                 return null;
             }
+
+            // Cached follow still good: alive, found for this camera, and its
+            // private cam still is this camera. These are Unity null checks
+            // (a destroyed object equals null) — they must stay == / !=.
+            if (_follow != null && _followCam == main && (_fCam.GetValue(_follow) as Camera) == main)
+            {
+                return _follow;
+            }
+
+            // Scan straight away when something changed (a new main camera, or
+            // the cached follow went away). When the last scan for this same
+            // camera already came up empty, wait out the retry delay.
+            float now = Time.realtimeSinceStartup;
+            if (_followMissed && _followCam == main && !scanNow && now < _nextFollowScan)
+            {
+                return null;
+            }
+
+            _follow = null;
+            _followCam = main;
+            _followMissed = true;
+            _nextFollowScan = now + FollowRescanSeconds;
+
             // Game's Unity build lacks FindObjectSortMode, so the non-obsolete
             // FindObjectsByType overload won't bind. FindObjectsOfType is the only
             // option here — suppress the deprecation warning for this call.
@@ -159,6 +201,8 @@ namespace BeyondAgent.Util
             {
                 if ((_fCam.GetValue(f) as Camera) == main)
                 {
+                    _follow = f;
+                    _followMissed = false;
                     return f;
                 }
             }
