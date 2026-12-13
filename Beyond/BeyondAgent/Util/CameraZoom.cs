@@ -11,11 +11,11 @@ namespace BeyondAgent.Util
     // (UICamera.orthographicSize = Camera.main.orthographicSize). Zooming any
     // other CameraFollow instance has no visible effect: the view stays put
     // and HUDManager keeps the UI pinned to the unchanged main size. So we
-    // resolve the CameraFollow whose private cam == Camera.main and, failing
+    // resolve the CameraFollows whose private cam == Camera.main and, failing
     // that, fall back to zooming Camera.main directly.
     //
-    // We keep CameraFollow's private camHalfHeight/Width in sync when we have
-    // a matching follow because the game's LateUpdate uses them to clamp the
+    // We keep CameraFollow's private camHalfHeight/Width in sync on every
+    // matching follow because the game's LateUpdate uses them to clamp the
     // camera inside the area's BoxCollider confiner — stale half-extents would
     // let the camera drift past the room edge after zooming out. cam,
     // camHalfHeight, and camHalfWidth are all private, so that path is
@@ -45,16 +45,20 @@ namespace BeyondAgent.Util
         private static float _loggedMult = float.NaN;
         private static float _appliedMult = float.NaN;
 
-        // The CameraFollow driving the main camera, cached: finding it is a
-        // whole-scene FindObjectsOfType, and Apply runs every frame while the
-        // zoom is off default.
-        private static CameraFollow _follow;
+        // Every CameraFollow aimed at the main camera, cached: finding them is
+        // a whole-scene FindObjectsOfType, and Apply runs every frame while the
+        // zoom is off default. All of them get the half-extents, because any
+        // one that is running clamps the camera with its own — that way an
+        // old follow left running beside its replacement doesn't matter.
+        private static readonly List<CameraFollow> _follows = [];
         private static Camera _followCam;     // the camera the last scan was for
-        private static bool _followMissed;    // that scan found no follow
+        private static int _followsRunning;   // how many of _follows were running then
         private static float _nextFollowScan;
 
-        // A follow can show up after its camera does (area changes), so a miss
-        // is retried — just not every frame.
+        // A follow can show up after its camera does, or beside one that is
+        // still running (area changes), and only a scan finds it. So the
+        // cache is trusted for this long at most — still a scan every few
+        // frames rather than every frame.
         private const float FollowRescanSeconds = 0.25f;
 
         static CameraZoom()
@@ -99,13 +103,13 @@ namespace BeyondAgent.Util
 
                 Multiplier = Mathf.Clamp(Multiplier, Min, Max);
 
-                // Find the CameraFollow that drives the main camera so we can
-                // keep its confiner half-extents in sync. Null is fine — we
+                // Find the CameraFollows aimed at the main camera so we can
+                // keep their confiner half-extents in sync. None is fine — we
                 // still zoom Camera.main, just without the clamp update.
-                // A changed multiplier doesn't wait out the retry delay:
+                // A changed multiplier doesn't wait for the next scan:
                 // setting it back to Default is the last Apply before OnUpdate
                 // stops calling us, and that call has to restore the extents.
-                CameraFollow follow = ResolveFollow(cam, scanNow: Multiplier != _appliedMult);
+                List<CameraFollow> follows = ResolveFollows(cam, scanNow: Multiplier != _appliedMult);
                 _appliedMult = Multiplier;
 
                 if (cam != _trackedCam)
@@ -130,7 +134,7 @@ namespace BeyondAgent.Util
                     float size = _originalOrthoSize * Multiplier;
                     cam.orthographicSize = size;
                     _lastSetSize = size;
-                    if (follow != null && _fieldsResolved)
+                    foreach (CameraFollow follow in follows)
                     {
                         _fHalfH.SetValue(follow, size);
                         _fHalfW.SetValue(follow, size * cam.aspect);
@@ -144,7 +148,7 @@ namespace BeyondAgent.Util
                 if (!Mathf.Approximately(Multiplier, _loggedMult))
                 {
                     _loggedMult = Multiplier;
-                    Debug.Log($"[CameraZoom] mult={Multiplier:0.00} cam='{cam.name}' ortho={cam.orthographic} size={_originalOrthoSize:0.00}->{cam.orthographicSize:0.00} follow={(follow != null ? follow.gameObject.name : "<none>")}");
+                    Debug.Log($"[CameraZoom] mult={Multiplier:0.00} cam='{cam.name}' ortho={cam.orthographic} size={_originalOrthoSize:0.00}->{cam.orthographicSize:0.00} follow={(follows.Count > 0 ? follows[0].gameObject.name : "<none>")}{(follows.Count > 1 ? $" (+{follows.Count - 1} more)" : "")}");
                 }
             }
             catch (System.Exception ex)
@@ -153,60 +157,78 @@ namespace BeyondAgent.Util
             }
         }
 
-        // Pick the CameraFollow whose private cam is the main camera. Returns
-        // null when none matches (e.g. CameraFollow lives on a different cam,
+        // Every CameraFollow whose private cam is the main camera, running or
+        // not (a disabled one keeps correct extents for when it comes back).
+        // Empty when none matches (e.g. CameraFollow lives on a different cam,
         // or fields didn't resolve) — Apply then zooms Camera.main alone.
-        // The result is cached; scanNow skips the retry delay after a miss.
-        private static CameraFollow ResolveFollow(Camera main, bool scanNow)
+        // The list is cached; scanNow forces a fresh scan.
+        private static List<CameraFollow> ResolveFollows(Camera main, bool scanNow)
         {
             if (!_fieldsResolved)
             {
-                return null;
+                _follows.Clear();
+                return _follows;
             }
 
-            // Cached follow still good: alive, found for this camera, and its
-            // private cam still is this camera. These are Unity null checks
-            // (a destroyed object equals null) — they must stay == / !=.
-            if (_follow != null && _followCam == main && (_fCam.GetValue(_follow) as Camera) == main)
-            {
-                return _follow;
-            }
-
-            // Scan straight away when something changed (a new main camera, or
-            // the cached follow went away). When the last scan for this same
-            // camera already came up empty, wait out the retry delay.
             float now = Time.realtimeSinceStartup;
-            if (_followMissed && _followCam == main && !scanNow && now < _nextFollowScan)
+            if (!scanNow && _followCam == main && now < _nextFollowScan && CachedFollowsUnchanged(main))
             {
-                return null;
+                return _follows;
             }
 
-            _follow = null;
+            _follows.Clear();
             _followCam = main;
-            _followMissed = true;
+            _followsRunning = 0;
             _nextFollowScan = now + FollowRescanSeconds;
 
             // Game's Unity build lacks FindObjectSortMode, so the non-obsolete
             // FindObjectsByType overload won't bind. FindObjectsOfType is the only
             // option here — suppress the deprecation warning for this call.
+            // It leaves out follows on inactive GameObjects.
 #pragma warning disable CS0618
             CameraFollow[] all = Object.FindObjectsOfType<CameraFollow>();
 #pragma warning restore CS0618
-            if (all == null || all.Length == 0)
+            if (all == null)
             {
-                return null;
+                return _follows;
             }
 
             foreach (CameraFollow f in all)
             {
                 if ((_fCam.GetValue(f) as Camera) == main)
                 {
-                    _follow = f;
-                    _followMissed = false;
-                    return f;
+                    _follows.Add(f);
+                    if (f.isActiveAndEnabled)
+                    {
+                        _followsRunning++;
+                    }
                 }
             }
-            return null;
+            return _follows;
+        }
+
+        // The cached follows are still the right set: none destroyed or aimed
+        // elsewhere, and none started or stopped running since the scan (an
+        // old follow switched off as its replacement takes over). Usually one
+        // follow, so this is a couple of property reads a frame. These are
+        // Unity null checks (a destroyed object equals null) — they must stay
+        // == / !=.
+        private static bool CachedFollowsUnchanged(Camera main)
+        {
+            int running = 0;
+            foreach (CameraFollow f in _follows)
+            {
+                if (f == null || (_fCam.GetValue(f) as Camera) != main)
+                {
+                    return false;
+                }
+
+                if (f.isActiveAndEnabled)
+                {
+                    running++;
+                }
+            }
+            return running == _followsRunning;
         }
 
         public static void Reset()

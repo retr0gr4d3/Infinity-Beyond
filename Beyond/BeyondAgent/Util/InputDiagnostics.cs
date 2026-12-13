@@ -151,6 +151,10 @@ namespace BeyondAgent.Util
             public long Active;
             public long Focus;
             public uint ForegroundPid;
+            // Set when reading the game's flags threw. GatingState prints the
+            // exception's type and message, so both count.
+            public Type GameError;
+            public string GameErrorMessage;
 
             public bool Same(Gate other)
             {
@@ -161,13 +165,15 @@ namespace BeyondAgent.Util
                     && Foreground == other.Foreground
                     && Active == other.Active
                     && Focus == other.Focus
-                    && ForegroundPid == other.ForegroundPid;
+                    && ForegroundPid == other.ForegroundPid
+                    && GameError == other.GameError
+                    && string.Equals(GameErrorMessage, other.GameErrorMessage, StringComparison.Ordinal);
             }
         }
 
         // Reads everything GatingState() reports without building a string:
         // a few property reads and, on Windows, four window queries. No
-        // allocations, so it is fine to run every frame.
+        // allocations unless a read throws, so it is fine to run every frame.
         private static Gate ReadGate()
         {
             Gate g = default;
@@ -227,10 +233,10 @@ namespace BeyondAgent.Util
             }
             catch (Exception ex)
             {
-                // GatingState prints the exception in place of these values;
-                // tell one failure from another by its type.
+                // GatingState prints the exception in place of these values.
                 flags |= 1 << 8;
-                g.GameFlags = ex.GetType().GetHashCode();
+                g.GameError = ex.GetType();
+                g.GameErrorMessage = ex.Message;
             }
 
             if (IsWindows)
