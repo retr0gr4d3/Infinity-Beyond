@@ -3,6 +3,14 @@ using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 
+// The stashed Renderers/Canvases/Transforms here outlive their entities, so
+// every use is guarded with `!= null`. That has to stay a real comparison:
+// UnityEngine.Object overloads == / != to treat destroyed objects as null,
+// while `x?.y = z` only tests the managed reference, calls into the destroyed
+// object and throws. IDE0031 ("use null propagation") offers exactly that
+// rewrite, so it is off for this file.
+#pragma warning disable IDE0031
+
 namespace BeyondAgent.Util
 {
     // Cluster of tiny "always on" view toggles surfaced as icon buttons next
@@ -132,7 +140,10 @@ namespace BeyondAgent.Util
         {
             foreach (KeyValuePair<Canvas, bool> kv in _canvasOriginalEnabled)
             {
-                kv.Key?.enabled = kv.Value;
+                if (kv.Key != null)
+                {
+                    kv.Key.enabled = kv.Value;
+                }
             }
             _canvasOriginalEnabled.Clear();
         }
@@ -157,12 +168,18 @@ namespace BeyondAgent.Util
                 // null and get dropped naturally.
                 foreach (KeyValuePair<Renderer, bool> kv in _rendererOriginal)
                 {
-                    kv.Key?.enabled = kv.Value;
+                    if (kv.Key != null)
+                    {
+                        kv.Key.enabled = kv.Value;
+                    }
                 }
                 _rendererOriginal.Clear();
                 foreach (KeyValuePair<Canvas, bool> kv in _entityAuxCanvasOriginal)
                 {
-                    kv.Key?.enabled = kv.Value;
+                    if (kv.Key != null)
+                    {
+                        kv.Key.enabled = kv.Value;
+                    }
                 }
                 _entityAuxCanvasOriginal.Clear();
 
@@ -465,7 +482,10 @@ namespace BeyondAgent.Util
                     }
                     foreach (Transform c in _counterRotatedChildren)
                     {
-                        c?.localRotation = Quaternion.identity;
+                        if (c != null)
+                        {
+                            c.localRotation = Quaternion.identity;
+                        }
                     }
                     _counterRotatedChildren.Clear();
                     _skillsRotated = false;
@@ -497,7 +517,10 @@ namespace BeyondAgent.Util
                 {
                     foreach (KeyValuePair<Renderer, bool> kv in _rendererOriginal)
                     {
-                        kv.Key?.enabled = kv.Value;
+                        if (kv.Key != null)
+                        {
+                            kv.Key.enabled = kv.Value;
+                        }
                     }
 
                     _rendererOriginal.Clear();
@@ -506,7 +529,10 @@ namespace BeyondAgent.Util
                 {
                     foreach (KeyValuePair<Canvas, bool> kv in _entityAuxCanvasOriginal)
                     {
-                        kv.Key?.enabled = kv.Value;
+                        if (kv.Key != null)
+                        {
+                            kv.Key.enabled = kv.Value;
+                        }
                     }
 
                     _entityAuxCanvasOriginal.Clear();
