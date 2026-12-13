@@ -25,6 +25,8 @@ namespace BeyondAgent.Util
         private static float _nextHeartbeat;
         private static int _heartbeatFrames;
         private static string _lastState;
+        private static Gate _lastGate;
+        private static bool _gateRead;
 
         // Counted in InputSystem.onEvent; reset every heartbeat.
         private static int _keyboardEvents;
@@ -84,11 +86,15 @@ namespace BeyondAgent.Util
             _heartbeatFrames++;
 
             // Log any change of the things that gate input, the frame it happens.
-            string state = GatingState();
-            if (state != _lastState)
+            // The readable string is costly to build (StringBuilders, enum
+            // names, a GetClassName per window), so each frame only compares
+            // the raw values behind it and rebuilds the string when one differs.
+            Gate gate = ReadGate();
+            if (!_gateRead || !gate.Same(_lastGate))
             {
-                BeyondLog.Verbose("[InputDiag] input gating changed: " + state);
-                _lastState = state;
+                _gateRead = true;
+                _lastGate = gate;
+                RefreshState();
             }
 
             float now = Time.realtimeSinceStartup;
@@ -100,6 +106,10 @@ namespace BeyondAgent.Util
             float elapsed = HeartbeatSeconds + (now - _nextHeartbeat);
             if (_nextHeartbeat > 0f)
             {
+                // Rebuilt here rather than reused, so a value ReadGate doesn't
+                // cover still surfaces within one heartbeat.
+                RefreshState();
+
                 int bridgeQueued = KeyboardBridge.QueuedCount - _bridgeQueuedAtLastHeartbeat;
                 // Keyboard events beyond what the bridge queued came from the
                 // OS directly (Raw Input). 0 native events while keys were in
@@ -109,13 +119,152 @@ namespace BeyondAgent.Util
                     $"[InputDiag] heartbeat: fps={_heartbeatFrames / elapsed:0.0} " +
                     $"kbdEvents={_keyboardEvents} (bridge={bridgeQueued}, native={native}) " +
                     $"mouseEvents={_mouseEvents} otherEvents={_otherEvents} textChars={_textChars} imeChanges={_imeChanges} | " +
-                    state);
+                    _lastState);
             }
 
             _bridgeQueuedAtLastHeartbeat = KeyboardBridge.QueuedCount;
             _keyboardEvents = _mouseEvents = _otherEvents = _textChars = _imeChanges = 0;
             _heartbeatFrames = 0;
             _nextHeartbeat = now + HeartbeatSeconds;
+        }
+
+        private static void RefreshState()
+        {
+            string state = GatingState();
+            if (state != _lastState)
+            {
+                BeyondLog.Verbose("[InputDiag] input gating changed: " + state);
+                _lastState = state;
+            }
+        }
+
+        // The raw values GatingState() prints, for a cheap per-frame "did
+        // anything change" test. Keep the two in step: a value added to the
+        // string but not here is only noticed at the next heartbeat.
+        private struct Gate
+        {
+            public int Flags;          // one bit per yes/no fact
+            public int BgBehavior;     // InputSettings.BackgroundBehavior, -1 if unreadable
+            public int PlayerState;    // Entity.State, -1 with no player
+            public int GameFlags;      // the game's own input flags, folded together
+            public long Foreground;    // HWNDs; 0 off Windows
+            public long Active;
+            public long Focus;
+            public uint ForegroundPid;
+            // Set when reading the game's flags threw. GatingState prints the
+            // exception's type and message, so both count.
+            public Type GameError;
+            public string GameErrorMessage;
+
+            public bool Same(Gate other)
+            {
+                return Flags == other.Flags
+                    && BgBehavior == other.BgBehavior
+                    && PlayerState == other.PlayerState
+                    && GameFlags == other.GameFlags
+                    && Foreground == other.Foreground
+                    && Active == other.Active
+                    && Focus == other.Focus
+                    && ForegroundPid == other.ForegroundPid
+                    && GameError == other.GameError
+                    && string.Equals(GameErrorMessage, other.GameErrorMessage, StringComparison.Ordinal);
+            }
+        }
+
+        // Reads everything GatingState() reports without building a string:
+        // a few property reads and, on Windows, four window queries. No
+        // allocations unless a read throws, so it is fine to run every frame.
+        private static Gate ReadGate()
+        {
+            Gate g = default;
+            int flags = 0;
+
+            if (Application.isFocused)
+            {
+                flags |= 1 << 0;
+            }
+            if (Application.runInBackground)
+            {
+                flags |= 1 << 1;
+            }
+
+            try { g.BgBehavior = (int)InputSystem.settings.backgroundBehavior; }
+            catch { g.BgBehavior = -1; }
+
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard != null)
+            {
+                flags |= 1 << 2;
+                if (keyboard.enabled)
+                {
+                    flags |= 1 << 3;
+                }
+            }
+
+            Mouse mouse = Mouse.current;
+            if (mouse != null)
+            {
+                flags |= 1 << 4;
+                if (mouse.enabled)
+                {
+                    flags |= 1 << 5;
+                }
+            }
+
+            g.PlayerState = -1;
+            try
+            {
+                if (Entity.mainPlayer != null)
+                {
+                    flags |= 1 << 6;
+                    g.PlayerState = (int)Entity.mainPlayer.currentState;
+                }
+
+                int game = Fold(0, global::InputManager.InputEnabled);
+                game = Fold(game, global::InputManager.IsTextInputFocused());
+                game = Fold(game, KeyBindings.IsListening);
+                if (GameInput.Instance != null)
+                {
+                    flags |= 1 << 7;
+                    game = Fold(game, GameInput.Instance.IsUIMapActive);
+                    game = Fold(game, GameInput.Instance.IsPlayerMapActive);
+                }
+                g.GameFlags = game;
+            }
+            catch (Exception ex)
+            {
+                // GatingState prints the exception in place of these values.
+                flags |= 1 << 8;
+                g.GameError = ex.GetType();
+                g.GameErrorMessage = ex.Message;
+            }
+
+            if (IsWindows)
+            {
+                try
+                {
+                    IntPtr foreground = GetForegroundWindow();
+                    GetWindowThreadProcessId(foreground, out uint foregroundPid);
+                    g.Foreground = foreground.ToInt64();
+                    g.ForegroundPid = foregroundPid;
+                    g.Active = GetActiveWindow().ToInt64();
+                    g.Focus = GetFocus().ToInt64();
+                }
+                catch
+                {
+                    flags |= 1 << 9;
+                }
+            }
+
+            g.Flags = flags;
+            return g;
+        }
+
+        // Generic so it doesn't depend on how the game types each flag (bool,
+        // enum, ...). For a bool the result is exact and nothing is boxed.
+        private static int Fold<T>(int acc, T value)
+        {
+            return (acc * 31) + (value == null ? 0 : value.GetHashCode());
         }
 
         private static void OnInputEvent(InputEventPtr eventPtr, InputDevice device)
@@ -154,6 +303,7 @@ namespace BeyondAgent.Util
             BeyondLog.Verbose("[InputDiag] text input hooked on " + Describe(keyboard));
         }
 
+        // Anything added here needs its raw value added to ReadGate too.
         private static string GatingState()
         {
             StringBuilder sb = new();
